@@ -47,6 +47,8 @@
     #state.ok { background: #1b6b34; color: #fff; }
     #state.bad { background: #96281d; color: #fff; }
     #state.wait { background: #86610f; color: #fff; }
+    .stats .reset { flex: 1; background: #c0392b; color: #fff; border: 0; border-radius: 10px; padding: 10px; margin-top: 0; width: auto; font-size: 18px; font-weight: 700; line-height: 1.2; }
+    .stats .reset span { display: block; font-size: 12px; font-weight: 400; color: #ffd6d0; margin-top: 2px; }
   </style>
 </head>
 <body>
@@ -55,9 +57,9 @@
   <div id="net" class="net good">Loading…</div>
 
   <div class="stats">
-    <div class="stat"><b id="sold">-</b><span>Sold</span></div>
-    <div class="stat"><b id="left">-</b><span>Left</span></div>
-    <div class="stat"><b id="rev">-</b><span>Total</span></div>
+    <div class="stat"><b id="sold">0</b><span>Items sold</span></div>
+    <div class="stat"><b id="rev">₱0</b><span>Total</span></div>
+    <button id="resetBtn" class="stat reset">Reset<span>new customer</span></button>
   </div>
 
   <div id="reader"></div>
@@ -67,7 +69,7 @@
   <div id="msg"></div>
 
   <div class="row">
-    <input id="manual" placeholder="Or type ID, e.g. PL-012" autocapitalize="characters">
+    <input id="manual" placeholder="Or type ID, e.g. A001" autocapitalize="characters">
     <button id="goBtn" class="ghost">Find</button>
   </div>
 
@@ -106,6 +108,7 @@
   let TOKEN = load('pl_token', '');
   let items = load('pl_items', {});     // ID(upper) -> item
   let queue = load('pl_queue', []);     // [{id, price, ts}] sales not yet on the sheet
+  let txn = load('pl_txn', []);         // [{id, price}] items sold to the current customer
   let conflicts = [];
   let connected = navigator.onLine;
   let syncing = false, syncStart = 0, qver = 0, tick = 0;
@@ -120,6 +123,7 @@
   function peso(n) { return '₱' + Number(n || 0).toLocaleString(); }
   function key(id) { return String(id).trim().toUpperCase(); }
   function isPending(id) { return queue.some(q => key(q.id) === key(id)); }
+  function dropFromTxn(id) { txn = txn.filter(t => key(t.id) !== key(id)); save('pl_txn', txn); }
 
   // ---- API (Apps Script web app) ----
   function withTimeout(ms) {
@@ -193,13 +197,8 @@
 
   // ---- UI ----
   function updateUI() {
-    let sold = 0, left = 0, rev = 0;
-    Object.values(items).forEach(i => {
-      if (i.status === 'SOLD') { sold++; rev += i.soldPrice || 0; } else left++;
-    });
-    $('sold').textContent = sold;
-    $('left').textContent = left;
-    $('rev').textContent = peso(rev);
+    $('sold').textContent = txn.length;
+    $('rev').textContent = peso(txn.reduce((sum, t) => sum + (Number(t.price) || 0), 0));
 
     const net = $('net'), n = queue.length;
     if (n) {
@@ -339,6 +338,8 @@
     save('pl_queue', queue);
     it.status = 'SOLD'; it.soldPrice = price; it.soldAt = '';
     save('pl_items', items);
+    txn.push({ id: it.id, price: price });
+    save('pl_txn', txn);
     closeCard();
     msg('Sold ' + it.id + ' · ' + peso(price));
     updateUI();
@@ -353,12 +354,14 @@
       queue = queue.filter(q => key(q.id) !== key(it.id));
       qver++;
       save('pl_queue', queue);
+      dropFromTxn(it.id);
       it.status = 'AVAILABLE'; it.soldPrice = 0; it.soldAt = '';
       save('pl_items', items);
       showItem(it); updateUI(); msg('Sale undone');
     } else {
       apiPost({ action: 'undo', id: it.id }).then(res => {
         if (res.ok) {
+          dropFromTxn(it.id);
           it.status = 'AVAILABLE'; it.soldPrice = 0; it.soldAt = '';
           save('pl_items', items);
           showItem(it); updateUI(); msg('Sale undone');
@@ -368,6 +371,13 @@
   };
 
   $('closeBtn').onclick = closeCard;
+  $('resetBtn').onclick = () => {
+    if (txn.length && !confirm('Start a new customer? This clears ' + txn.length + ' item' + (txn.length > 1 ? 's' : '') + ' from the count.')) return;
+    txn = [];
+    save('pl_txn', txn);
+    msg('');
+    updateUI();
+  };
   $('confClose').onclick = () => { conflicts = []; $('conf').hidden = true; };
   $('goBtn').onclick = () => { locked = true; lookupId($('manual').value); };
   $('manual').addEventListener('keydown', e => { if (e.key === 'Enter') $('goBtn').click(); });
