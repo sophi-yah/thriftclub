@@ -36,9 +36,21 @@
     #msg { color: #ffb347; font-size: 14px; margin-top: 8px; min-height: 18px; }
     #conf { background: #3a1a17; border-radius: 10px; padding: 10px; margin-top: 10px; font-size: 14px; }
     #conf button { padding: 8px; margin-top: 6px; }
+    #flash { position: fixed; inset: 0; pointer-events: none; opacity: 0; z-index: 50; }
+    #flash.go { animation: flash .7s ease-out; }
+    @keyframes flash { 0% { opacity: .6; } 100% { opacity: 0; } }
+    #card { border: 3px solid transparent; scroll-margin-top: 8px; }
+    #card.ok-b { border-color: #4cd137; box-shadow: 0 0 0 5px rgba(76,209,55,.25); }
+    #card.bad-b { border-color: #ff6b5b; box-shadow: 0 0 0 5px rgba(255,107,91,.25); }
+    #card.wait-b { border-color: #ffc766; box-shadow: 0 0 0 5px rgba(255,199,102,.25); }
+    #state { font-size: 22px; text-align: center; padding: 12px; border-radius: 10px; letter-spacing: .5px; }
+    #state.ok { background: #1b6b34; color: #fff; }
+    #state.bad { background: #96281d; color: #fff; }
+    #state.wait { background: #86610f; color: #fff; }
   </style>
 </head>
 <body>
+<div id="flash"></div>
 <div class="wrap">
   <div id="net" class="net good">Loading…</div>
 
@@ -147,6 +159,38 @@
     updateUI();
   }
 
+  // ---- scan feedback ----
+  let audioCtx = null;
+  function unlockAudio() {
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+    } catch (e) {}
+  }
+  document.addEventListener('click', unlockAudio, { once: true });
+
+  function beep(freq, ms) {
+    try {
+      unlockAudio();
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = freq; g.gain.value = 0.18;
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(); o.stop(audioCtx.currentTime + ms / 1000);
+    } catch (e) {}
+  }
+
+  function feedback(kind) {
+    const f = $('flash');
+    f.style.background = kind === 'ok' ? '#2ecc71' : kind === 'wait' ? '#f1c40f' : '#e74c3c';
+    f.classList.remove('go'); void f.offsetWidth; f.classList.add('go');
+    if (kind === 'ok') beep(1000, 130); else { beep(320, 140); setTimeout(() => beep(240, 200), 170); }
+    if (navigator.vibrate) navigator.vibrate(kind === 'ok' ? [70] : [120, 70, 120]);
+    const c = $('card');
+    c.classList.remove('ok-b', 'bad-b', 'wait-b');
+    c.classList.add(kind + '-b');
+    c.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
   // ---- UI ----
   function updateUI() {
     let sold = 0, left = 0, rev = 0;
@@ -200,6 +244,7 @@
       $('price').value = it.price;
       $('sellBox').hidden = false;
     }
+    feedback(it.status === 'SOLD' ? (isPending(it.id) ? 'wait' : 'bad') : 'ok');
   }
 
   function showNotFound(id) {
@@ -211,6 +256,7 @@
     $('meta').textContent = id;
     $('state').textContent = 'No item with that ID.';
     $('state').className = 'bad';
+    feedback('bad');
   }
 
   function closeCard() {
@@ -218,6 +264,7 @@
     $('manual').value = '';
     current = null;
     locked = false;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   // ---- data sync ----
