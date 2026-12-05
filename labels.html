@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Print labels</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #f2f2f2; }
+    .wrap { max-width: 520px; margin: 0 auto; padding: 14px; }
+    h1 { font-size: 20px; margin: 4px 0 14px; }
+    label { display: block; font-size: 13px; color: #aaa; margin: 12px 0 4px; }
+    select, input[type=text] { font: inherit; width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #333; background: #1e1e1e; color: #fff; }
+    .two { display: flex; gap: 8px; }
+    .two > div { flex: 1; }
+    .check { display: flex; align-items: center; gap: 10px; margin: 12px 0 0; color: #ddd; font-size: 15px; }
+    .check input { width: 20px; height: 20px; }
+    button { font: inherit; border: 0; border-radius: 10px; padding: 14px; width: 100%; margin-top: 16px; cursor: pointer; background: #2e9e5b; color: #fff; font-weight: 600; }
+    button:disabled { opacity: .5; }
+    #info { margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: #1e1e1e; color: #ccc; font-size: 14px; min-height: 40px; }
+    #err { color: #ff8a7a; font-size: 14px; margin-top: 10px; }
+    a { color: #7bb8ff; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Print labels</h1>
+
+  <label for="owner">Owner</label>
+  <select id="owner"><option value="">All owners</option></select>
+
+  <div class="two">
+    <div>
+      <label for="from">From ID (optional)</label>
+      <input id="from" type="text" placeholder="A001" autocapitalize="characters">
+    </div>
+    <div>
+      <label for="to">To ID (optional)</label>
+      <input id="to" type="text" placeholder="A040" autocapitalize="characters">
+    </div>
+  </div>
+
+  <div class="two">
+    <div>
+      <label for="paper">Paper</label>
+      <select id="paper">
+        <option value="a4">A4</option>
+        <option value="letter">Letter (short bond)</option>
+      </select>
+    </div>
+    <div>
+      <label for="cols">Labels per row</label>
+      <select id="cols">
+        <option>3</option><option selected>4</option><option>5</option><option>6</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="check"><input id="onlyAvail" type="checkbox" checked><span>Only items still available</span></div>
+  <div class="check"><input id="needPrice" type="checkbox" checked><span>Skip items with no price yet</span></div>
+
+  <div id="info">Loading items…</div>
+  <button id="go" disabled>Generate PDF</button>
+  <div id="err"></div>
+  <p style="font-size:13px;color:#888;margin-top:18px"><a href="./">Back to scanner</a></p>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<script>
+  // ===== same URL as in index.html =====
+  const API_URL = 'https://script.google.com/macros/s/AKfycbwp4ybBSkokh5IH1EKzhB61W7oNOTlaqkyaAYypEdgb0xjOGQYZPDP9zuZTZeWxzUFb/exec';
+  // =====================================
+
+  // <core>
+  const PAPER = { a4: [210, 297], letter: [215.9, 279.4] };
+
+  function parseId(id) {
+    const m = String(id).trim().toUpperCase().match(/^([A-Z]+)(\d+)$/);
+    return m ? { p: m[1], n: parseInt(m[2], 10) } : null;
+  }
+
+  function sortItems(list) {
+    return list.slice().sort((a, b) => {
+      const x = parseId(a.id), y = parseId(b.id);
+      if (x && y) return x.p === y.p ? x.n - y.n : (x.p < y.p ? -1 : 1);
+      return String(a.id).localeCompare(String(b.id));
+    });
+  }
+
+  function filterItems(all, opt) {
+    const from = opt.from ? parseId(opt.from) : null;
+    const to = opt.to ? parseId(opt.to) : null;
+    return sortItems(all.filter(it => {
+      if (opt.owner && it.owner !== opt.owner) return false;
+      if (opt.onlyAvail && it.status === 'SOLD') return false;
+      if (opt.needPrice && !(Number(it.price) > 0)) return false;
+      if (from || to) {
+        const p = parseId(it.id);
+        if (!p) return false;
+        const prefix = (from || to).p;
+        if (p.p !== prefix) return false;
+        if (from && p.n < from.n) return false;
+        if (to && p.n > to.n) return false;
+      }
+      return true;
+    }));
+  }
+
+  function drawQR(doc, text, x, y, size) {
+    const qr = qrcode(0, 'M');
+    qr.addData(String(text));
+    qr.make();
+    const n = qr.getModuleCount();
+    const quiet = 2;                       // quiet-zone modules around the code
+    const s = size / (n + quiet * 2);
+    doc.setFillColor(0, 0, 0);
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        if (qr.isDark(r, c)) doc.rect(x + (c + quiet) * s, y + (r + quiet) * s, s + 0.03, s + 0.03, 'F');
+      }
+    }
+  }
+
+  function priceText(p) {
+    const n = Number(p) || 0;
+    return 'P' + (Number.isInteger(n) ? String(n) : n.toFixed(2));
+  }
+
+  function buildPdf(list, paper, cols) {
+    const JsPDF = (window.jspdf && window.jspdf.jsPDF);
+    const [W, H] = PAPER[paper] || PAPER.a4;
+    const doc = new JsPDF({ unit: 'mm', format: [W, H], orientation: 'portrait' });
+    const m = 8;                              // page margin
+    const cw = (W - 2 * m) / cols;            // cell width
+    const pad = 2;
+    const qs = cw - 2 * pad;                  // QR square (includes its quiet zone)
+    const textH = Math.max(6, cw * 0.16);
+    const ch = qs + textH + pad * 1.5;        // cell height
+    const rows = Math.max(1, Math.floor((H - 2 * m) / ch));
+    const per = cols * rows;
+    const fs = Math.max(8, Math.min(14, cw * 0.26));
+
+    list.forEach((it, i) => {
+      if (i > 0 && i % per === 0) doc.addPage([W, H], 'portrait');
+      const k = i % per, r = Math.floor(k / cols), c = k % cols;
+      const x = m + c * cw, y = m + r * ch;
+      doc.setDrawColor(170, 170, 170);
+      doc.setLineWidth(0.15);
+      doc.rect(x, y, cw, ch);                 // cut guide
+      drawQR(doc, it.id, x + pad, y + pad, qs);
+      doc.setTextColor(0, 0, 0);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(fs);
+      doc.text(it.id + ' - ' + priceText(it.price), x + cw / 2, y + pad + qs + textH * 0.7, { align: 'center' });
+    });
+    return { doc: doc, pages: Math.ceil(list.length / per), perPage: per };
+  }
+  // </core>
+
+  // ---------- page wiring ----------
+  const $ = id => document.getElementById(id);
+  function load(k, d) { try { const s = localStorage.getItem(k); return s ? JSON.parse(s) : d; } catch (e) { return d; } }
+  function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+
+  let TOKEN = load('pl_token', '');
+  if (!TOKEN) {
+    TOKEN = (prompt('Enter the store PIN') || '').trim();
+    save('pl_token', TOKEN);
+  }
+
+  let ALL = [];
+
+  function options() {
+    return {
+      owner: $('owner').value,
+      from: $('from').value.trim(),
+      to: $('to').value.trim(),
+      onlyAvail: $('onlyAvail').checked,
+      needPrice: $('needPrice').checked
+    };
+  }
+
+  function refreshInfo() {
+    const list = filterItems(ALL, options());
+    const cols = Number($('cols').value);
+    const est = buildEstimate(list.length, $('paper').value, cols);
+    $('info').textContent = list.length
+      ? list.length + ' label' + (list.length > 1 ? 's' : '') + ' · about ' + est + ' page' + (est > 1 ? 's' : '') +
+        ' · ' + list[0].id + (list.length > 1 ? ' to ' + list[list.length - 1].id : '')
+      : 'No items match these filters.';
+    $('go').disabled = !list.length;
+  }
+
+  function buildEstimate(count, paper, cols) {
+    const [W, H] = PAPER[paper];
+    const m = 8, cw = (W - 2 * m) / cols, pad = 2, qs = cw - 2 * pad;
+    const ch = qs + Math.max(6, cw * 0.16) + pad * 1.5;
+    const per = cols * Math.max(1, Math.floor((H - 2 * m) / ch));
+    return Math.ceil(count / per);
+  }
+
+  ['owner', 'from', 'to', 'paper', 'cols', 'onlyAvail', 'needPrice'].forEach(id => {
+    $(id).addEventListener('input', refreshInfo);
+    $(id).addEventListener('change', refreshInfo);
+  });
+
+  $('go').onclick = () => {
+    $('err').textContent = '';
+    try {
+      const list = filterItems(ALL, options());
+      const out = buildPdf(list, $('paper').value, Number($('cols').value));
+      const stamp = new Date().toISOString().slice(0, 10);
+      out.doc.save('labels-' + stamp + '.pdf');
+    } catch (e) {
+      $('err').textContent = 'Could not build the PDF: ' + e.message;
+    }
+  };
+
+  async function init() {
+    try {
+      const r = await fetch(API_URL + '?action=items&token=' + encodeURIComponent(TOKEN));
+      const j = await r.json();
+      if (j.error) {
+        if (j.error === 'unauthorized') { save('pl_token', ''); throw new Error('Wrong PIN. Reload and enter it again.'); }
+        throw new Error(j.error);
+      }
+      ALL = j.items;
+      const owners = Array.from(new Set(ALL.map(i => i.owner).filter(Boolean))).sort();
+      owners.forEach(o => {
+        const opt = document.createElement('option');
+        opt.value = o; opt.textContent = o;
+        $('owner').appendChild(opt);
+      });
+      refreshInfo();
+    } catch (e) {
+      $('info').textContent = 'Could not load items (' + e.message + '). This page needs signal.';
+    }
+  }
+  init();
+</script>
+</body>
+</html>
