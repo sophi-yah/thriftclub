@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Scanner">
+  <meta name="theme-color" content="#111111">
+  <title>Pop-up Scanner</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #f2f2f2; }
+    .wrap { max-width: 480px; margin: 0 auto; padding: 12px; }
+    .net { border-radius: 8px; padding: 8px 10px; font-size: 13px; margin-bottom: 10px; }
+    .net.good { background: #173d27; color: #7be0a3; }
+    .net.warn { background: #4a3510; color: #ffc766; }
+    .stats { display: flex; gap: 8px; margin-bottom: 12px; }
+    .stat { flex: 1; background: #1e1e1e; border-radius: 10px; padding: 10px; text-align: center; }
+    .stat b { display: block; font-size: 20px; }
+    .stat span { font-size: 12px; color: #999; }
+    #reader { width: 100%; border-radius: 10px; overflow: hidden; background: #000; min-height: 40px; }
+    button { font: inherit; border: 0; border-radius: 10px; padding: 14px; width: 100%; margin-top: 8px; cursor: pointer; }
+    .primary { background: #2e9e5b; color: #fff; font-weight: 600; }
+    .danger { background: #c0392b; color: #fff; }
+    .ghost { background: #2a2a2a; color: #ddd; }
+    .row { display: flex; gap: 8px; margin-top: 8px; }
+    .row input { flex: 1; }
+    .row button { width: auto; margin: 0; padding: 14px 18px; }
+    input { font: inherit; padding: 12px; border-radius: 10px; border: 1px solid #333; background: #1e1e1e; color: #fff; width: 100%; }
+    #card { background: #1e1e1e; border-radius: 12px; padding: 16px; margin-top: 12px; }
+    #name { font-size: 20px; font-weight: 600; }
+    #meta { color: #aaa; margin: 4px 0 10px; }
+    #state { font-weight: 700; margin-bottom: 8px; }
+    .ok { color: #4cd137; } .bad { color: #ff6b5b; } .wait { color: #ffc766; }
+    label { font-size: 13px; color: #aaa; display: block; margin-top: 8px; }
+    #msg { color: #ffb347; font-size: 14px; margin-top: 8px; min-height: 18px; }
+    #conf { background: #3a1a17; border-radius: 10px; padding: 10px; margin-top: 10px; font-size: 14px; }
+    #conf button { padding: 8px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div id="net" class="net good">Loading…</div>
+
+  <div class="stats">
+    <div class="stat"><b id="sold">-</b><span>Sold</span></div>
+    <div class="stat"><b id="left">-</b><span>Left</span></div>
+    <div class="stat"><b id="rev">-</b><span>Total</span></div>
+  </div>
+
+  <div id="reader"></div>
+  <button id="camBtn" class="ghost">Start camera</button>
+  <button id="photoBtn" class="ghost">Scan by photo (backup)</button>
+  <input id="photoIn" type="file" accept="image/*" capture="environment" hidden>
+  <div id="msg"></div>
+
+  <div class="row">
+    <input id="manual" placeholder="Or type ID, e.g. PL-012" autocapitalize="characters">
+    <button id="goBtn" class="ghost">Find</button>
+  </div>
+
+  <div id="card" hidden>
+    <div id="name"></div>
+    <div id="meta"></div>
+    <div id="state"></div>
+    <div id="sellBox">
+      <label for="price">Sale price (change it if you haggled)</label>
+      <input id="price" type="number" inputmode="decimal">
+      <button id="sellBtn" class="primary">Mark sold</button>
+    </div>
+    <button id="undoBtn" class="danger" hidden>Undo sale</button>
+    <button id="closeBtn" class="ghost">Next item</button>
+  </div>
+
+  <div id="conf" hidden>
+    <div id="confList"></div>
+    <button id="confClose" class="ghost">Dismiss</button>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script>
+  // ===== SET THIS: your Apps Script web app URL (ends in /exec) =====
+  const API_URL = 'PASTE_YOUR_EXEC_URL_HERE';
+  // ==================================================================
+
+  const $ = id => document.getElementById(id);
+
+  // ---- storage (wrapped: can be blocked in some browsers) ----
+  function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  function load(k, d) { try { const s = localStorage.getItem(k); return s ? JSON.parse(s) : d; } catch (e) { return d; } }
+
+  // ---- state ----
+  let TOKEN = load('pl_token', '');
+  let items = load('pl_items', {});     // ID(upper) -> item
+  let queue = load('pl_queue', []);     // [{id, price, ts}] sales not yet on the sheet
+  let conflicts = [];
+  let connected = navigator.onLine;
+  let syncing = false, syncStart = 0, qver = 0, tick = 0;
+  let scanner = null, scanning = false, locked = false, current = null;
+
+  if (!TOKEN) {
+    TOKEN = (prompt('Enter the store PIN') || '').trim();
+    save('pl_token', TOKEN);
+  }
+
+  function msg(t) { $('msg').textContent = t || ''; }
+  function peso(n) { return '₱' + Number(n || 0).toLocaleString(); }
+  function key(id) { return String(id).trim().toUpperCase(); }
+  function isPending(id) { return queue.some(q => key(q.id) === key(id)); }
+
+  // ---- API (Apps Script web app) ----
+  function withTimeout(ms) {
+    const c = new AbortController();
+    setTimeout(() => c.abort(), ms);
+    return c.signal;
+  }
+
+  async function apiGet(action) {
+    const url = API_URL + '?action=' + action + '&token=' + encodeURIComponent(TOKEN);
+    const r = await fetch(url, { signal: withTimeout(20000) });
+    const j = await r.json();
+    if (j.error) throw new Error(j.error);
+    return j;
+  }
+
+  async function apiPost(body) {
+    // text/plain keeps this a "simple" request, so the browser skips the CORS preflight
+    const r = await fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(Object.assign({ token: TOKEN }, body)),
+      signal: withTimeout(20000)
+    });
+    const j = await r.json();
+    if (j.error) throw new Error(j.error);
+    return j;
+  }
+
+  function fail(e) {
+    connected = false;
+    if (e && e.message === 'unauthorized') {
+      TOKEN = '';
+      save('pl_token', '');
+      msg('Wrong PIN. Reload the page and enter it again.');
+    }
+    updateUI();
+  }
+
+  // ---- UI ----
+  function updateUI() {
+    let sold = 0, left = 0, rev = 0;
+    Object.values(items).forEach(i => {
+      if (i.status === 'SOLD') { sold++; rev += i.soldPrice || 0; } else left++;
+    });
+    $('sold').textContent = sold;
+    $('left').textContent = left;
+    $('rev').textContent = peso(rev);
+
+    const net = $('net'), n = queue.length;
+    if (n) {
+      net.className = 'net warn';
+      net.textContent = (connected ? 'Syncing · ' : 'Offline · ') + n + ' sale' + (n > 1 ? 's' : '') +
+        ' waiting: ' + queue.map(q => q.id).join(', ');
+    } else if (!connected) {
+      net.className = 'net warn';
+      net.textContent = 'Offline · scans are saved on this phone';
+    } else {
+      net.className = 'net good';
+      net.textContent = 'Online · all synced';
+    }
+
+    if (conflicts.length) {
+      $('conf').hidden = false;
+      $('confList').textContent = 'Check these: ' +
+        conflicts.map(c => c.id + ' (' + c.reason + ')').join('; ');
+    }
+  }
+
+  function showItem(it) {
+    current = it;
+    $('card').hidden = false;
+    $('sellBox').hidden = true;
+    $('undoBtn').hidden = true;
+    const state = $('state');
+    $('name').textContent = it.item;
+    $('meta').textContent = [it.id, it.size ? 'Size ' + it.size : '', it.owner ? 'Owner: ' + it.owner : '', peso(it.price)].filter(Boolean).join(' · ');
+    if (it.status === 'SOLD') {
+      if (isPending(it.id)) {
+        state.textContent = 'SOLD · ' + peso(it.soldPrice) + ' · waiting to sync';
+        state.className = 'wait';
+      } else {
+        state.textContent = 'ALREADY SOLD' + (it.soldAt ? ' · ' + it.soldAt : '') + ' · ' + peso(it.soldPrice);
+        state.className = 'bad';
+      }
+      $('undoBtn').hidden = false;
+    } else {
+      state.textContent = 'AVAILABLE';
+      state.className = 'ok';
+      $('price').value = it.price;
+      $('sellBox').hidden = false;
+    }
+  }
+
+  function showNotFound(id) {
+    current = null;
+    $('card').hidden = false;
+    $('sellBox').hidden = true;
+    $('undoBtn').hidden = true;
+    $('name').textContent = 'Not found';
+    $('meta').textContent = id;
+    $('state').textContent = 'No item with that ID.';
+    $('state').className = 'bad';
+  }
+
+  function closeCard() {
+    $('card').hidden = true;
+    $('manual').value = '';
+    current = null;
+    locked = false;
+  }
+
+  // ---- data sync ----
+  function applyQueue() {
+    queue.forEach(q => {
+      const it = items[key(q.id)];
+      if (it) { it.status = 'SOLD'; it.soldPrice = q.price; it.soldAt = ''; }
+    });
+  }
+
+  function refreshAll() {
+    const v0 = qver;
+    apiGet('items').then(j => {
+      connected = true;
+      if (qver !== v0) { updateUI(); return; }   // queue changed meanwhile, ignore stale list
+      const fresh = {};
+      j.items.forEach(i => { fresh[key(i.id)] = i; });
+      items = fresh;
+      applyQueue();
+      save('pl_items', items);
+      updateUI();
+    }).catch(fail);
+  }
+
+  function flush() {
+    if (!queue.length) return;
+    if (syncing && Date.now() - syncStart < 25000) return;
+    syncing = true; syncStart = Date.now();
+    const batch = queue.slice();
+    apiPost({ action: 'sync', sales: batch }).then(res => {
+      syncing = false; connected = true;
+      const sent = new Set(batch.map(b => b.id + '@' + b.ts));
+      queue = queue.filter(q => !sent.has(q.id + '@' + q.ts));
+      qver++;
+      save('pl_queue', queue);
+      if (res.conflicts && res.conflicts.length) conflicts = conflicts.concat(res.conflicts);
+      updateUI();
+      refreshAll();
+      if (queue.length) flush();
+    }).catch(e => { syncing = false; fail(e); });
+  }
+
+  // ---- actions ----
+  function lookupId(id) {
+    id = String(id || '').trim();
+    if (!id) { locked = false; return; }
+    msg('');
+    if (!Object.keys(items).length) {
+      msg('Item list not loaded yet. Needs signal once at the start.');
+      locked = false;
+      return;
+    }
+    const it = items[key(id)];
+    if (it) showItem(it); else showNotFound(id);
+  }
+
+  function onScan(text) {
+    if (locked) return;
+    locked = true;
+    if (navigator.vibrate) navigator.vibrate(60);
+    lookupId(text);
+  }
+
+  $('sellBtn').onclick = () => {
+    const it = current;
+    if (!it || it.status === 'SOLD') return;
+    const raw = $('price').value;
+    const price = raw === '' ? it.price : Number(raw);
+    const ts = Math.floor(Date.now() / 1000) * 1000;
+    queue.push({ id: it.id, price: price, ts: ts });
+    qver++;
+    save('pl_queue', queue);
+    it.status = 'SOLD'; it.soldPrice = price; it.soldAt = '';
+    save('pl_items', items);
+    closeCard();
+    msg('Sold ' + it.id + ' · ' + peso(price));
+    updateUI();
+    flush();
+  };
+
+  $('undoBtn').onclick = () => {
+    const it = current;
+    if (!it || !confirm('Undo this sale?')) return;
+    if (isPending(it.id)) {
+      // never reached the sheet, just drop it
+      queue = queue.filter(q => key(q.id) !== key(it.id));
+      qver++;
+      save('pl_queue', queue);
+      it.status = 'AVAILABLE'; it.soldPrice = 0; it.soldAt = '';
+      save('pl_items', items);
+      showItem(it); updateUI(); msg('Sale undone');
+    } else {
+      apiPost({ action: 'undo', id: it.id }).then(res => {
+        if (res.ok) {
+          it.status = 'AVAILABLE'; it.soldPrice = 0; it.soldAt = '';
+          save('pl_items', items);
+          showItem(it); updateUI(); msg('Sale undone');
+        } else msg(res.error);
+      }).catch(() => msg('Undoing an already-synced sale needs signal.'));
+    }
+  };
+
+  $('closeBtn').onclick = closeCard;
+  $('confClose').onclick = () => { conflicts = []; $('conf').hidden = true; };
+  $('goBtn').onclick = () => { locked = true; lookupId($('manual').value); };
+  $('manual').addEventListener('keydown', e => { if (e.key === 'Enter') $('goBtn').click(); });
+
+  $('camBtn').onclick = async () => {
+    if (scanning) {
+      await scanner.stop();
+      scanning = false;
+      $('camBtn').textContent = 'Start camera';
+      return;
+    }
+    try {
+      scanner = scanner || new Html5Qrcode('reader');
+      await scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 220 }, onScan, () => {});
+      scanning = true;
+      $('camBtn').textContent = 'Stop camera';
+      msg('');
+    } catch (e) {
+      msg('Camera not available (' + e + '). Try the photo button or the ID box.');
+    }
+  };
+
+  $('photoBtn').onclick = () => $('photoIn').click();
+  $('photoIn').onchange = async e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    msg('Reading code…');
+    try {
+      scanner = scanner || new Html5Qrcode('reader');
+      const text = await scanner.scanFile(f, false);
+      msg('');
+      locked = true;
+      if (navigator.vibrate) navigator.vibrate(60);
+      lookupId(text);
+    } catch (err) {
+      msg('No code found. Get closer, fill the frame with the QR, and use good light.');
+    }
+    e.target.value = '';
+  };
+
+  // ---- connectivity ----
+  window.addEventListener('online', () => { connected = true; updateUI(); flush(); refreshAll(); });
+  window.addEventListener('offline', () => { connected = false; updateUI(); });
+  window.addEventListener('beforeunload', e => {
+    if (queue.length) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  setInterval(() => {
+    flush();
+    if (!queue.length && ++tick % 3 === 0) refreshAll();   // pick up sales from other phones
+  }, 20000);
+
+  // ---- offline app shell ----
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+
+  // ---- start ----
+  applyQueue();
+  updateUI();
+  if (API_URL.indexOf('PASTE_') === 0) {
+    msg('Set API_URL at the top of index.html first.');
+  } else {
+    refreshAll();
+    flush();
+  }
+</script>
+</body>
+</html>
