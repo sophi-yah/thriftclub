@@ -372,7 +372,6 @@
 
   $('closeBtn').onclick = closeCard;
   $('resetBtn').onclick = () => {
-    if (txn.length && !confirm('Start a new customer? This clears ' + txn.length + ' item' + (txn.length > 1 ? 's' : '') + ' from the count.')) return;
     txn = [];
     save('pl_txn', txn);
     msg('');
