@@ -356,7 +356,7 @@
 
   $('undoBtn').onclick = () => {
     const it = current;
-    if (!it || !confirm('Undo this sale?')) return;
+    if (!it) return;
     if (isPending(it.id)) {
       // never reached the sheet, just drop it
       queue = queue.filter(q => key(q.id) !== key(it.id));
