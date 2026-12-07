@@ -133,10 +133,12 @@
     const doc = new JsPDF({ unit: 'mm', format: [W, H], orientation: 'portrait' });
     const m = 8;                              // page margin
     const cw = (W - 2 * m) / cols;            // cell width
-    const pad = 2;
-    const qs = cw - 2 * pad;                  // QR square (includes its quiet zone)
+    const pad = 2;                            // side padding
+    const topPad = 5;                         // space above the QR
+    // QR is a little smaller so the cell height (and labels per page) stay the same
+    const qs = cw - 2 * pad - (topPad - pad); // QR square (includes its quiet zone)
     const textH = Math.max(6, cw * 0.16);
-    const ch = qs + textH + pad * 1.5;        // cell height
+    const ch = topPad + qs + textH + 1;       // cell height
     const rows = Math.max(1, Math.floor((H - 2 * m) / ch));
     const per = cols * rows;
     const fs = Math.max(8, Math.min(14, cw * 0.26));
@@ -148,11 +150,11 @@
       doc.setDrawColor(170, 170, 170);
       doc.setLineWidth(0.15);
       doc.rect(x, y, cw, ch);                 // cut guide
-      drawQR(doc, it.id, x + pad, y + pad, qs);
+      drawQR(doc, it.id, x + (cw - qs) / 2, y + topPad, qs);
       doc.setTextColor(0, 0, 0);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(fs);
-      doc.text(it.id + ' - ' + priceText(it.price), x + cw / 2, y + pad + qs + textH * 0.7, { align: 'center' });
+      doc.text(it.id + ' - ' + priceText(it.price), x + cw / 2, y + topPad + qs + textH * 0.7, { align: 'center' });
     });
     return { doc: doc, pages: Math.ceil(list.length / per), perPage: per };
   }
@@ -194,8 +196,8 @@
 
   function buildEstimate(count, paper, cols) {
     const [W, H] = PAPER[paper];
-    const m = 8, cw = (W - 2 * m) / cols, pad = 2, qs = cw - 2 * pad;
-    const ch = qs + Math.max(6, cw * 0.16) + pad * 1.5;
+    const m = 8, cw = (W - 2 * m) / cols, pad = 2, topPad = 5, qs = cw - 2 * pad - (topPad - pad);
+    const ch = topPad + qs + Math.max(6, cw * 0.16) + 1;
     const per = cols * Math.max(1, Math.floor((H - 2 * m) / ch));
     return Math.ceil(count / per);
   }
