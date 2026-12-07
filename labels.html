@@ -148,6 +148,8 @@
     // nudge the QR and price down (up to 3 mm) into the blank strip at the bottom, keeping 2 mm clear
     topPad += Math.max(0, Math.min(3, ch - (topPad + qs + textH * 0.7) - 2));
     const fs = Math.max(8, Math.min(14, cw * 0.26));
+    // price sits about 1.5 mm closer to the QR, but never inside the QR's blank border
+    const textOff = Math.max(fs * 0.3528 * 0.716 + 0.4, textH * 0.7 - 1.5);
 
     list.forEach((it, i) => {
       if (i > 0 && i % per === 0) doc.addPage([W, H], 'portrait');
@@ -160,7 +162,7 @@
       doc.setTextColor(0, 0, 0);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(fs);
-      doc.text(it.id + ' - ' + priceText(it.price), x + cw / 2, y + topPad + qs + textH * 0.7, { align: 'center' });
+      doc.text(it.id + ' - ' + priceText(it.price), x + cw / 2, y + topPad + qs + textOff, { align: 'center' });
     });
     return { doc: doc, pages: Math.ceil(list.length / per), perPage: per };
   }
