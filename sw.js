@@ -1,6 +1,6 @@
 // Caches the app itself so the page can reopen with no signal.
-// Bump CACHE ('pl-v7', ...) whenever you change index.html.
-const CACHE = 'pl-v7';
+// Bump CACHE ('pl-v8', ...) whenever you change index.html.
+const CACHE = 'pl-v8';
 const SHELL = [
   './',
   './index.html',
