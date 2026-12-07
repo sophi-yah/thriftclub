@@ -143,8 +143,10 @@
     const per = cols * rows;
     // spare height at the bottom of the page is shared out: more room above the QR and below the text
     const extra = Math.min(6, Math.max(0, (H - 2 * m) / rows - baseCh));
-    const topPad = topPad0 + extra * 0.6;
+    let topPad = topPad0 + extra * 0.6;
     const ch = baseCh + extra;                // cell height
+    // nudge the QR and price down (up to 3 mm) into the blank strip at the bottom, keeping 2 mm clear
+    topPad += Math.max(0, Math.min(3, ch - (topPad + qs + textH * 0.7) - 2));
     const fs = Math.max(8, Math.min(14, cw * 0.26));
 
     list.forEach((it, i) => {
